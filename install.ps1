@@ -11,6 +11,29 @@
 
     if (-not [Environment]::Is64BitOperatingSystem) { throw "$app needs 64-bit Windows 10 or 11." }
 
+    # Get the files first, so a failed download never breaks an existing installation
+    $tmp = Join-Path $env:TEMP "$app-setup"
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    $files = "$app.exe", 'uninstall.ps1'
+    foreach ($f in $files) {
+        $to = Join-Path $tmp $f
+        if ($here -and (Test-Path (Join-Path $here $f))) {
+            Copy-Item (Join-Path $here $f) $to -Force
+            continue
+        }
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+        $ProgressPreference = 'SilentlyContinue'
+        for ($try = 1; ; $try++) {
+            try {
+                Invoke-WebRequest "https://github.com/$repo/releases/latest/download/$f" -OutFile $to -UseBasicParsing
+                break
+            } catch {
+                if ($try -ge 4) { throw "Could not download ${f}: $($_.Exception.Message)" }
+                Start-Sleep -Seconds $try
+            }
+        }
+    }
+
     if (Get-Process $app -ErrorAction SilentlyContinue) {
         if (Test-Path $exe) { Start-Process $exe '/exit' -Wait }
         Start-Sleep -Milliseconds 700
@@ -19,16 +42,11 @@
     }
 
     New-Item -ItemType Directory -Force $dst | Out-Null
-    foreach ($f in "$app.exe", 'uninstall.ps1') {
-        $to = Join-Path $dst $f
-        if ($here -and (Test-Path (Join-Path $here $f))) {
-            Copy-Item (Join-Path $here $f) $to -Force
-        } else {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
-            Invoke-WebRequest "https://github.com/$repo/releases/latest/download/$f" -OutFile $to -UseBasicParsing
-        }
-        Unblock-File $to
+    foreach ($f in $files) {
+        Copy-Item (Join-Path $tmp $f) $dst -Force
+        Unblock-File (Join-Path $dst $f)
     }
+    Remove-Item $tmp -Recurse -Force
 
     # Start with Windows (can be switched off in the tray menu)
     Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' $app "`"$exe`""
