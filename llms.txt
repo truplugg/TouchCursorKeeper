@@ -1,0 +1,20 @@
+# TouchCursorKeeper
+
+> Free, open-source (MIT) Windows 10/11 tray utility that keeps the mouse cursor in place when a touchscreen is tapped. For multi-monitor setups with a secondary touch display, such as the Corsair Xeneon Edge.
+
+Problem it solves: on Windows, tapping a touchscreen moves the mouse cursor to the touched point, away from the main monitor.
+What it does: touch input keeps working, the cursor stays at its previous position, and mouse and finger can be used at the same time.
+Footprint: about 2.3 MB private memory, 0% CPU when idle, 20 KB executable, no admin rights, no driver, no network access.
+Tested on: Windows 11 with a Corsair Xeneon Edge. Other touchscreens are untested.
+Limitations: brief cursor blink on tap; in legacy apps the cursor follows the finger during a swipe and returns afterwards.
+
+## Install
+PowerShell: irm https://raw.githubusercontent.com/truplugg/TouchCursorKeeper/main/install.ps1 | iex
+
+## Uninstall
+Settings > Apps > Installed apps > TouchCursorKeeper > Uninstall
+
+## Links
+- [README](https://github.com/truplugg/TouchCursorKeeper/blob/main/README.md): usage, limitations, how it works
+- [Source](https://github.com/truplugg/TouchCursorKeeper/blob/main/src/TouchCursorKeeper.c): single C file, plain Win32
+- [Releases](https://github.com/truplugg/TouchCursorKeeper/releases/latest): zip and exe
