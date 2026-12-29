@@ -15,6 +15,9 @@
 #define CLICK_MS 15         // after a click in a legacy app, wait for Windows to deliver it
 #define MOUSE_BUSY_MS 150   // the real mouse counts as busy this long after it moved
 #define MAX_STEP 300        // a real mouse never travels further than this in one event
+#define GAME_CLIP 8         // a cursor confined to a spot this small is held by a game
+#define STARTUP_MS 500      // after sign-in: how often to check where Windows put the cursor
+#define STARTUP_TICKS 40    // and how many times (20 s, monitors may still be waking up)
 #define OWN_INPUT 0x54435552 // marks the mouse events we inject ourselves
 #define WM_TRAY (WM_APP + 1)
 #define WM_TEST_TOUCH (WM_APP + 2) // simulated touch report, accepted only with /log
@@ -24,10 +27,12 @@ static HWND wnd;
 static HHOOK hook;
 static HANDLE logFile;
 static POINT saved;
-static RECT touchRects[8], oldClip;
+static RECT touchRects[8], oldClip, cage;
 static int touchCount;
 static DWORD lastReport, lastMouse;
-static int settle;
+static int settle, startupTicks;
+static DWORD startupInput;
+static HWND game; // the foreground game owns the cursor: stay out of its way
 static UINT taskbarCreated;
 static BOOL pinned, nudged, enabled = TRUE;
 static BOOL emulated, emulatedDown; // Windows is turning this gesture into mouse events (legacy apps)
@@ -79,18 +84,43 @@ static int NudgeStep(void)
 // The second pixel leaves room for the nudge in ShowCursorAgain.
 static void Pin(void)
 {
-    if (!pinned) GetClipCursor(&oldClip); // a game may already confine the cursor to its window
+    RECT now;
+    // An app may confine the cursor to its window, and may change that while we hold it.
+    if (GetClipCursor(&now) && (!pinned || !EqualRect(&now, &cage))) oldClip = now;
     pinned = TRUE;
     RECT c = { saved.x, saved.y, saved.x + 2, saved.y + 1 };
     if (NudgeStep() < 0) { c.left--; c.right--; }
     ClipCursor(&c);
+    GetClipCursor(&cage);
 }
 
 static void Unpin(void)
 {
     if (!pinned) return;
     pinned = FALSE;
-    ClipCursor(&oldClip);
+    RECT now;
+    // If the cage is no longer ours, somebody has set or released it since: leave their choice alone.
+    if (GetClipCursor(&now) && EqualRect(&now, &cage)) ClipCursor(&oldClip);
+}
+
+// A game that aims with the mouse holds the cursor in one spot, or hides it and confines it to its window.
+// (Hidden alone is not enough: Windows also hides the cursor while you type.)
+static HWND FindGame(void)
+{
+    CURSORINFO ci = { sizeof ci };
+    RECT c;
+    if (!GetClipCursor(&c)) return NULL;
+    BOOL held = c.right - c.left <= GAME_CLIP && c.bottom - c.top <= GAME_CLIP;
+    BOOL confined = c.right - c.left < GetSystemMetrics(SM_CXVIRTUALSCREEN) ||
+                    c.bottom - c.top < GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    BOOL hidden = GetCursorInfo(&ci) && ci.flags == 0;
+    return held || (hidden && confined) ? GetForegroundWindow() : NULL;
+}
+
+static BOOL InGame(void)
+{
+    if (game && GetForegroundWindow() != game) game = NULL; // the tap switched to another window
+    return game != NULL;
 }
 
 static void SendMouse(DWORD flags, int dx, DWORD data)
@@ -127,7 +157,7 @@ static void Restore(void)
         Log("restore from", p.x, p.y);
     }
     nudged = FALSE;
-    ShowCursorAgain();
+    if (!InGame()) ShowCursorAgain();
 }
 
 static POINT Clamp(POINT p, POINT from)
@@ -211,28 +241,39 @@ static void Stop(void)
     Unpin();
     if (hook) { UnhookWindowsHookEx(hook); hook = NULL; }
     state = IDLE;
+    game = NULL;
     Log("idle", saved.x, saved.y);
+}
+
+static void Hold(void)
+{
+    if (!hook) hook = SetWindowsHookExW(WH_MOUSE_LL, MouseHook, GetModuleHandleW(NULL), 0);
+    Pin();
 }
 
 static void OnTouchReport(void)
 {
     lastReport = GetTickCount();
-    if (state == TOUCHING) { if (!emulated) Restore(); return; }
+    if (state == TOUCHING)
+    {
+        if (!hook && !InGame()) Hold();
+        if (!emulated) Restore();
+        return;
+    }
 
     // The first report arrives before Windows moves the cursor.
     POINT p;
     if (!GetCursorPos(&p)) return;
-    if (state == IDLE) FindTouchMonitors();
+    if (state == IDLE) { FindTouchMonitors(); game = FindGame(); }
     // Quick second tap: the cursor may still be on the touchscreen, keep the old position.
     if (state == IDLE || !OnTouchMonitor(p)) saved = p;
     state = TOUCHING;
     emulated = emulatedDown = FALSE;
     KillTimer(wnd, 2);
-    if (!hook) hook = SetWindowsHookExW(WH_MOUSE_LL, MouseHook, GetModuleHandleW(NULL), 0);
-    Pin();
+    if (!InGame()) Hold();
     Restore();
     SetTimer(wnd, 1, TICK_MS, NULL);
-    Log("down, saved", saved.x, saved.y);
+    Log(game ? "down in game, saved" : "down, saved", saved.x, saved.y);
 }
 
 static void OnTimer(void)
@@ -247,6 +288,33 @@ static void OnTimer(void)
     }
     Restore();
     if (++settle >= SETTLE_TICKS) Stop();
+}
+
+// ---- sign-in: Windows may leave the cursor on the touchscreen ----
+
+static DWORD LastInput(void)
+{
+    LASTINPUTINFO li = { sizeof li };
+    GetLastInputInfo(&li);
+    return li.dwTime;
+}
+
+static void CenterOnPrimary(void)
+{
+    POINT p, zero = { 0, 0 };
+    MONITORINFO mi = { sizeof mi };
+    HMONITOR primary = MonitorFromPoint(zero, MONITOR_DEFAULTTOPRIMARY);
+    if (!GetCursorPos(&p) || MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST) == primary) return;
+    GetMonitorInfoW(primary, &mi);
+    SetCursorPos((mi.rcMonitor.left + mi.rcMonitor.right) / 2, (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2);
+    Log("startup: moved to the main monitor from", p.x, p.y);
+}
+
+// Monitors that wake up late can throw the cursor around again, so watch until the user does something.
+static void OnStartupTimer(void)
+{
+    if (LastInput() != startupInput || state != IDLE || ++startupTicks > STARTUP_TICKS) KillTimer(wnd, 3);
+    else CenterOnPrimary();
 }
 
 static void Listen(BOOL on)
@@ -270,17 +338,18 @@ static void UpdateTray(DWORD action)
     Shell_NotifyIconW(action, &nid);
 }
 
-static void ExeCommand(WCHAR *out) // "full path" in quotes
+static void ExeCommand(WCHAR *out) // "full path" /startup
 {
     out[0] = L'"';
     DWORD n = GetModuleFileNameW(NULL, out + 1, MAX_PATH);
     out[n + 1] = L'"';
     out[n + 2] = 0;
+    lstrcatW(out, L" /startup");
 }
 
 static BOOL AutoStart(void)
 {
-    WCHAR cmd[MAX_PATH + 4], val[MAX_PATH + 4];
+    WCHAR cmd[MAX_PATH + 16], val[MAX_PATH + 16];
     DWORD cb = sizeof val;
     ExeCommand(cmd);
     return !RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, APP, RRF_RT_REG_SZ, NULL, val, &cb) && !lstrcmpiW(cmd, val);
@@ -288,7 +357,7 @@ static BOOL AutoStart(void)
 
 static void SetAutoStart(BOOL on)
 {
-    WCHAR cmd[MAX_PATH + 4];
+    WCHAR cmd[MAX_PATH + 16];
     ExeCommand(cmd);
     if (on) RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, APP, REG_SZ, cmd, (lstrlenW(cmd) + 1) * 2);
     else RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, APP);
@@ -327,6 +396,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l)
     case WM_TEST_TOUCH: if (logFile) OnTouchReport(); return 0;
     case WM_TIMER:
         if (w == 1) OnTimer();
+        else if (w == 3) OnStartupTimer();
         else
         {
             KillTimer(wnd, 2); // the legacy app has its click, take the cursor back
@@ -390,6 +460,12 @@ void Entry(void)
                            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     UpdateTray(NIM_ADD);
     Listen(TRUE);
+    if (Switch(L"/startup"))
+    {
+        CenterOnPrimary();
+        startupInput = LastInput();
+        SetTimer(wnd, 3, STARTUP_MS, NULL);
+    }
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 
     MSG m;
