@@ -13,6 +13,8 @@ TouchCursorKeeper is a tiny tray utility that fixes this. Touch keeps working, a
 - Tap, hold and swipe on the touchscreen without losing the cursor on your main monitor
 - Move the mouse **while** touching: the finger and the mouse work independently
 - You can still use the mouse on the touchscreen
+- Puts the cursor on your main monitor at sign-in if Windows leaves it on another one
+- Stays out of the way when a game holds the cursor
 - About 2.3 MB of private memory, 0% CPU when idle, a 20 KB exe with no dependencies
 - No admin rights, no driver, no telemetry, no network access
 - Open source, MIT license
@@ -80,6 +82,8 @@ It is written to support them, but this has not been tested.
 
 - Мышь и палец работают независимо, даже одновременно
 - Мышкой на сенсорном экране тоже можно пользоваться
+- При входе в Windows ставит курсор на основной монитор, если он оказался на другом
+- Не мешает, когда курсор держит игра
 - Около 2,3 МБ памяти, 0% процессора в покое, 20 КБ на диске
 - Без прав администратора, драйверов, телеметрии и доступа в сеть
 

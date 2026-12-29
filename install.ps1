@@ -49,7 +49,7 @@
     Remove-Item $tmp -Recurse -Force
 
     # Start with Windows (can be switched off in the tray menu)
-    Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' $app "`"$exe`""
+    Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' $app "`"$exe`" /startup"
 
     # Entry in Settings > Apps > Installed apps
     $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$app"
